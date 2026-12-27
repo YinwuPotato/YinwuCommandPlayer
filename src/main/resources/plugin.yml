@@ -1,0 +1,20 @@
+name: YinwuCommandPlayer
+version: 0.8.11
+main: io.yinwu.commandplayer.YinwuCommandPlayer
+api-version: '26.3'
+folia-supported: true
+authors: [Yinwu]
+description: Carpet 风格假人（/bot ...）：真 ServerPlayer、召唤者皮肤、挂机区块加载、跨维度、重启召回、可走动/跟随/动作、背包界面、自动补货
+commands:
+  bot:
+    description: 假人控制（/bot spawn|tp|kill|status|inv|list|move|follow|use|attack|…）
+    usage: /bot <spawn|tp|kill|status|list|inv|stop|move|follow|look|turn|hotbar|mount|use|attack|drop|swapHands|reload>
+    permission: yinwu.commandplayer.use
+    permission-message: §c你没有权限使用 /bot
+permissions:
+  yinwu.commandplayer.use:
+    description: 使用 /bot：生成/移除/查看自己的假人、移动与动作（use/attack/drop…）
+    default: true
+  yinwu.commandplayer.admin:
+    description: spawn 的 at/in、/bot tp、move/follow/look/turn/hotbar/mount、管理别人的假人、reload
+    default: op

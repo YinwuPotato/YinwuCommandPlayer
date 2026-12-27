@@ -1,0 +1,92 @@
+# YinwuCommandPlayer（假人 / Carpet CommandPlayer 移植）配置
+# 改完用 /bot reload 生效
+
+debug: false
+
+# 名字规则：假人名字 = <前缀> + 创建者名字（例：qumingjam 生成 → bot_qumingjam）
+naming:
+  prefix: "bot_"
+  max-length: 16          # 原版玩家名上限；创建者名过长会自动截断，重名自动加 _2
+
+limits:
+  per-player: 1           # 每个玩家最多几个假人（0 = 不限；控制台不受此限制）
+  max-total: 0            # 全服上限（0 = 不限）
+
+spawn:
+  force-survival: true    # 假人一律生存模式 + 禁飞（每 20 tick 纠正一次）
+  offset-y: 0.0           # 生成点额外上移（避免卡进方块）
+  scale: 0.5              # 体型 = 正常玩家的一半（高 0.9 格、宽 0.3 格，能钻 1 格空间）；1.0 = 原版
+
+# P3 动作（use/attack/drop/dropStack/swapHands）—— 会真实挖方块/放方块
+actions:
+  require-admin: false    # true = 只有管理员能用这些动作（发现滥用就打开）
+  # 0.8.0：假人自动补货（= GCA 的 fakePlayerAutoReplenishment）
+  # 手上一叠用完（空了）就从背包里把同一种物品搬一叠到手上 —— 连续放方块/挖方块不会因为手空了停住
+  # 只在「有动作在跑」时补（/bot use|attack|drop…），所以手动 /bot drop all 不会被立刻补回来
+  auto-replenish: true
+
+# 0.8.1：假人背包 / 末影箱界面（对齐 GCA 的 openFakePlayerInventory / openFakePlayerEnderChest）
+#   纯服务端实现，**客户端不用装任何 mod**（按钮是用"点不走的物品"做的）
+#   右键假人          → 打开假人背包（9x6）
+#   潜行 + 右键假人   → 打开假人末影箱（9x3）
+#   /bot inv [创建者名]  /bot echest [创建者名]
+#
+# 假人背包是 54 格（对齐 GCA 的 items36 + armor4 + offhand1 + buttons13）：
+#   槽 0-35   假人背包 —— **和箱子一样可以拿/放/shift 搬运**
+#   槽 36-40  护甲 4 格 + 副手
+#   槽 41-53  13 个点不动的控制按钮（点一下切换，开着会发光）：
+#               41        停止所有动作
+#               42-50     快捷栏 1-9（点亮 = 假人当前手持的那格）
+#               51        间隔 12 gt 攻击（GCA: gca.action.attack.interval.12）
+#               52        一直左键 · 连续攻击/挖方块（GCA: gca.action.attack.continuous）
+#               53        一直右键 · 连续使用/放方块（GCA: gca.action.use.continuous）
+# ⚠️ 打开背包期间该假人的动作与自动补货会暂停（避免两个区域线程同时改同一个背包），关掉即恢复
+inventory:
+  enabled: true
+  # 怎么打开背包：right-click（默认，右键直接开，和 GCA 一样）| sneak-right-click | both
+  open-with: right-click
+  # 潜行 + 右键是否打开末影箱（GCA 的 openFakePlayerEnderChest；open-with: right-click 时才生效）
+  ender-chest: true
+
+# 区块加载：保证假人所在区块「加载 + tick」（用 TicketType.PLUGIN，flags = LOADING|SIMULATION）
+# 半径单位 = 区块：3 → 7x7；0 → 只保自己那一格；设 enabled: false 则完全不加票
+chunk-loading:
+  enabled: true
+  radius: 3
+
+# 位置同步间隔（tick）：越小越不容易看出抖动，10 是 Carpet 的取值
+sync:
+  interval-ticks: 10
+
+# /bot follow：跟着创建者走（启发式跟随，不是 A* 寻路）
+follow:
+  distance: 3.0             # 保持几格（小于这个距离就停下等你）
+  auto-jump: true           # 前方被挡住时自动跳；水里/岩浆里也会跳（= 向上游/上浮）
+  teleport-distance: 24.0   # 跟丢（超过这个距离）直接传送过去；0 = 不传送
+  stuck-ticks: 40           # 连续这么多 tick「想走却没位移」就判定卡住，开始脱困（边跳边侧移）
+  stuck-teleport: true      # 连续 3 次脱困失败 → 直接传送过去（跟丢传送关闭时此条也无效）
+
+# 重启召回：把假人名单/位置写进 bots.yml，服务器启动后自动召回来
+persist:
+  enabled: true
+  delay-seconds: 5        # 启动后多久开始召回（等世界就绪）
+
+# 皮肤：假人**直接用召唤者自己的皮肤**
+# 本服 online-mode=false，玩家档案是离线 UUID、没有 textures，所以按召唤者名字去 Mojang 取一次（带签名）
+# 取不到（离线名/未拥有正版/超时）就用默认皮肤 —— 绝不影响假人生成
+skin:
+  enabled: true
+  console-name: ""       # 控制台召的假人用谁的皮肤（留空 = 默认皮肤）
+  timeout-ms: 4000       # 两次 HTTPS 的总超时（毫秒）
+  # 名字 → UUID
+  endpoint-name: "https://api.mojang.com/users/profiles/minecraft/%s"
+  # UUID → 带签名的 textures（unsigned=false 才会带签名）
+  # 若你的服务器像正式服那样走 fallenbreath 镜像，可改成：
+  #   https://session.msp.fallenbreath.me/session/minecraft/profile/%s?unsigned=false
+  endpoint-profile: "https://sessionserver.mojang.com/session/minecraft/profile/%s?unsigned=false"
+
+listing:
+  hide-from-server-list: true   # 覆写 allowsListing()：只影响「服务器列表的玩家样本」，不影响 tab
+
+messages:
+  prefix: "§e[假人] §r"
