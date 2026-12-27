@@ -142,7 +142,7 @@ final class FakePlayerInventoryMenu extends AbstractContainerMenu {
             int y = 18 + (slot / 9) * 18;
             int botIndex = SLOT_TO_BOT[slot];
             if (botIndex >= 0 && botIndex < botInventory.getContainerSize()) {
-                this.addSlot(new Slot(botInventory, botIndex, x, y));
+                this.addSlot(new Slot(botInventory, botIndex, x, y, Slot.Section.CONTAINER));
             } else {
                 this.addSlot(new DisplaySlot(this.display, slot, x, y));
             }
@@ -323,7 +323,7 @@ final class FakePlayerInventoryMenu extends AbstractContainerMenu {
     /** 显示槽：看得见、放不进、也拿不出（按钮格都用它）。 */
     private static final class DisplaySlot extends Slot {
         DisplaySlot(net.minecraft.world.Container container, int index, int x, int y) {
-            super(container, index, x, y);
+            super(container, index, x, y, Slot.Section.CONTAINER);
         }
 
         @Override

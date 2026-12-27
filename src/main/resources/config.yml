@@ -3,7 +3,7 @@
 
 debug: false
 
-# 名字规则：假人名字 = <前缀> + 创建者名字（例：qumingjam 生成 → bot_qumingjam）
+# 名字规则：假人名字 = <前缀> + 创建者名字（例：Alex 生成 → bot_Alex）
 naming:
   prefix: "bot_"
   max-length: 16          # 原版玩家名上限；创建者名过长会自动截断，重名自动加 _2

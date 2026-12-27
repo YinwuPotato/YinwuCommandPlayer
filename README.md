@@ -1,15 +1,22 @@
 # YinwuCommandPlayer · Canvas 假人管理
 
-[下载 0.8.11 版](https://github.com/YinwuPotato/YinwuCommandPlayer/releases/latest) · [第三方许可](THIRD-PARTY.md)
+[下载 0.8.12 版](https://github.com/YinwuPotato/YinwuCommandPlayer/releases/latest) · [第三方许可](THIRD-PARTY.md)
 
 把 Fabric Carpet mod 的**假人**功能移植成 **Canvas / Paper(Folia) 服务端插件**。
 用 `/bot` 生成一个**真正的 `ServerPlayer`**：能挂机加载区块、有召唤者的皮肤、能走能跟随、能挖方块用物品、重启后自己回来。
 
-- **当前版本**：`0.8.11` · **目标服务端**：Canvas 26.3（协议 777，Mojang 映射）· **Java**：21+（编译用 JDK 25 / `--release 21`）
+- **当前版本**：`0.8.12` · **目标服务端**：Canvas 26.4.1（Mojang 映射）· **构建**：JDK 25 / `--release 21`
 - **上游**：gnembon/fabric-carpet（MIT，见 `THIRD-PARTY.md`）
 - **名字规则**：假人固定叫 `bot_<创建者名>`（如 `bot_Alex`），玩家不用输入名字；重名自动 `_2`
 
 ---
+
+## 0.8.12 更新
+
+- 延迟召回期间预留名字和名额。世界尚未加载、同名玩家在线或生成失败时，保留原有 `bots.yml` 记录，供下次启动重试。
+- 每 20 tick 在假人所在区域采样位置。多次保存请求合并写入，停服时等待最后一次写入，跨维度重建时旧实例的回调不会删除替代实例。
+- 加载玩家存档抛出异常时取消生成。名单解析失败时保留原文件并暂停写入，修复后重启即可重新载入。
+- 适配 Canvas 26.4.1 的背包和末影箱槽位接口。
 
 ## 功能总览
 
@@ -39,8 +46,8 @@
 
 ## 安装
 
-1. 使用带 Mojang 映射的 Canvas 26.3。插件直接调用 NMS 构建 `ServerPlayer`，其他服务端版本需另行验证。
-2. 停服后移出旧版，将 `yinwu-commandplayer-0.8.11.jar` 放入后端的 `plugins/` 目录。
+1. 使用带 Mojang 映射的 Canvas 26.4.1。插件直接调用 NMS 构建 `ServerPlayer`，其他服务端版本需另行验证。
+2. 停服后备份插件数据目录与世界玩家存档，移出旧版，将 `yinwu-commandplayer-0.8.12.jar` 放入后端的 `plugins/` 目录。
 3. 重启并检查 `plugins/YinwuCommandPlayer/config.yml`，按需调整动作权限和区块加载半径。
 4. 输入 `/bot spawn`，用 `/bot status` 检查假人，再用 `/bot kill` 移除。
 
@@ -105,7 +112,7 @@
 ## 数据文件（`plugins\YinwuCommandPlayer\`）
 
 - `skins.properties` 保存登录、生成或异步解析时取得的皮肤，升级后创建者至少需登录一次。重启召回可复用缓存。
-- `bots.yml` —— 假人名单（名字/创建者/维度/坐标/朝向），用于重启召回
+- `bots.yml` 记录名字、创建者、维度、坐标和朝向。有更改时每 600 tick 定期保存，生成和移除也会触发保存。名单保留暂时无法召回的假人，修复缺失的世界后重启即可重试。
 - `bots.log` —— 审计日志，一行一条：`2026-10-07 11:15:28  spawn  by=Alex  bot=bot_Alex  at=world -10.5/110.0/15.6`
 
 ## 已知限制（设计取舍，不是 bug）
@@ -131,14 +138,14 @@
 
 ## 从源码构建
 
-使用 JDK 25，在项目根目录打开 Windows 命令提示符。示例中 `D:\Minecraft\Van` 是已启动过的 Canvas 服务端目录，需包含 `libraries` 和 `versions`。请将路径替换为自己的目录。
+使用 JDK 25，在项目根目录打开 Windows 命令提示符。示例中 `%USERPROFILE%\Minecraft\Van` 是已启动过的 Canvas 服务端目录，需包含 `libraries` 和 `versions`。请将路径替换为自己的目录。
 
 ```bat
-set "YINWU_SERVER_ROOT=D:\Minecraft"
+set "YINWU_SERVER_ROOT=%USERPROFILE%\Minecraft"
 build-javac.bat
 ```
 
-构建脚本读取 Canvas API、服务端 JAR 和依赖库，使用 `javac --release 21` 编译，生成 `yinwu-commandplayer-0.8.11.jar`。请使用与目标服务端匹配的依赖版本。
+构建脚本读取 Canvas API、服务端 JAR 和依赖库，使用 `javac --release 21` 编译，生成 `yinwu-commandplayer-0.8.12.jar`。请使用与目标服务端匹配的依赖版本。
 
 ## 早期修复记录
 

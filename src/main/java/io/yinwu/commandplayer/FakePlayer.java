@@ -247,6 +247,7 @@ public final class FakePlayer extends ServerPlayer {
                 this.applySurvival();          // "强制"：被别的插件改成创造/开了飞行就纠回来
                 this.applyBotScale();          // 体型（正常玩家的一半）也保持住
                 this.maintainChunkTicket(false); // 位置变了就换票
+                this.manager.trackPosition(this); // 在自己的区域线程更新召回位置
             }
             super.tick();
             this.doTick();  // 原版由 ServerGamePacketListenerImpl.tick() 驱动；假连接不在 netty 表里

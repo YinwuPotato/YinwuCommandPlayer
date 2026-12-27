@@ -116,10 +116,13 @@ public final class YinwuCommandPlayer extends JavaPlugin implements Listener, Ta
 
     @Override
     public void onDisable() {
-        if (this.manager != null && this.manager.size() > 0) {
-            Log.info("插件卸载：清理 " + this.manager.size() + " 个假人");
-            this.manager.persistNow();     // 先存下来，下次启动才能召回
-            this.manager.killAll("插件卸载", true);   // 关服：调度器已停，必须同步移除
+        if (this.manager != null) {
+            // 即使刚移除了最后一个假人，也要等未完成的名单变更落盘。
+            this.manager.finishPersistence();
+            if (this.manager.size() > 0) {
+                Log.info("插件卸载：清理 " + this.manager.size() + " 个假人");
+                this.manager.killAll("插件卸载", true);
+            }
         }
         Bukkit.getGlobalRegionScheduler().cancelTasks(this);
     }

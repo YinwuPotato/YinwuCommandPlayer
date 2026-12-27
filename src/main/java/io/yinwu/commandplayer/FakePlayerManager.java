@@ -56,6 +56,7 @@ final class FakePlayerManager {
     private static final org.slf4j.Logger SLF4J = org.slf4j.LoggerFactory.getLogger("YinwuCommandPlayer");
 
     private final YinwuCommandPlayer plugin;
+    private final BotStore botStore;
 
     /** 0.8.0：假人背包界面（跨区域线程的销账都交给它）。 */
     private BotInventoryService inventoryService;
@@ -63,11 +64,14 @@ final class FakePlayerManager {
     private final Map<String, FakePlayer> byKey = Collections.synchronizedMap(new LinkedHashMap<>());
     private final Map<String, UUID> ownerByKey = Collections.synchronizedMap(new LinkedHashMap<>());
     private final Map<String, String> ownerNameByKey = Collections.synchronizedMap(new LinkedHashMap<>());
-    private final Set<String> spawning = ConcurrentHashMap.newKeySet();
+    // 从延迟召回开始就预留名字和创建者，防止 /bot spawn 在召回完成前重复占用名额。
+    private final Map<String, UUID> spawning = new ConcurrentHashMap<>();
     private final Set<String> removing = ConcurrentHashMap.newKeySet();
 
     FakePlayerManager(YinwuCommandPlayer plugin) {
         this.plugin = plugin;
+        this.botStore = new BotStore(plugin.getDataFolder(),
+                command -> Bukkit.getAsyncScheduler().runNow(plugin, task -> command.run()));
     }
 
     void setInventoryService(BotInventoryService service) {
@@ -82,12 +86,6 @@ final class FakePlayerManager {
         UUID owner = ownerUuid(sender);
         String creatorName = senderName(sender);
 
-        if (cfg.perPlayer > 0 && !CONSOLE_OWNER.equals(owner) && findByOwner(owner) != null) {
-            reply(sender, cfg.messagePrefix + "§c你已经有假人了：§f" + findByOwner(owner).fullName()
-                    + "§c（先 §f/bot kill§c 移除）");
-            return;
-        }
-
         String botName = Names.botNameFor(creatorName, this::isNameTaken);
         if (botName == null) {
             reply(sender, cfg.messagePrefix + "§c名字已经用满了，生成失败");
@@ -95,18 +93,6 @@ final class FakePlayerManager {
         }
         String key = Names.key(botName);
 
-        if (Bukkit.getPlayerExact(botName) != null || byKey.containsKey(key)) {
-            reply(sender, cfg.messagePrefix + "§c" + botName + " 已经在线了");
-            return;
-        }
-        if (spawning.contains(key) || removing.contains(key)) {
-            reply(sender, cfg.messagePrefix + "§7" + botName + " 正在处理中，请稍候");
-            return;
-        }
-        if (cfg.maxTotal > 0 && byKey.size() + spawning.size() >= cfg.maxTotal) {
-            reply(sender, cfg.messagePrefix + "§c全服假人已达上限 " + cfg.maxTotal);
-            return;
-        }
         if (!checkTarget(target)) {
             reply(sender, cfg.messagePrefix + "§c坐标超出世界范围或世界不存在");
             return;
@@ -115,7 +101,11 @@ final class FakePlayerManager {
         Location spawnTarget = target.clone();
         spawnTarget.setY(target.getY() + cfg.offsetY);
 
-        spawning.add(key);
+        String rejection = reserveSpawn(cfg, key, owner);
+        if (rejection != null) {
+            reply(sender, cfg.messagePrefix + rejection);
+            return;
+        }
         reply(sender, cfg.messagePrefix + "§7正在生成 " + botName + " …");
 
         // ⚠️ 皮肤**绝不能挡住生成**：离线服第一次要现去 Mojang 取（最长 skin.timeout-ms），
@@ -142,14 +132,46 @@ final class FakePlayerManager {
         spawnOnRegionThread(sender, botName, key, spawnTarget, donor, null, owner, creatorName, "spawn");
     }
 
+    /** 名额检查与占用放在同一锁内。只有实际在生成或在线的假人才占用名额。 */
+    private String reserveSpawn(Config cfg, String key, UUID owner) {
+        synchronized (byKey) {
+            if (byKey.containsKey(key) || spawning.containsKey(key) || removing.contains(key)
+                    || (cfg.persistEnabled && botStore.contains(key))) {
+                return "§7该假人已存在或正在处理，请稍候";
+            }
+            if (cfg.perPlayer > 0 && !CONSOLE_OWNER.equals(owner)
+                    && Collections.frequency(ownerByKey.values(), owner)
+                    + Collections.frequency(spawning.values(), owner) >= cfg.perPlayer) {
+                return "§c你的假人数量已达上限 " + cfg.perPlayer + "（含待召回的假人）";
+            }
+            if (cfg.maxTotal > 0 && byKey.size() + spawning.size() >= cfg.maxTotal) {
+                return "§c全服假人已达上限 " + cfg.maxTotal;
+            }
+            spawning.put(key, owner);
+            return null;
+        }
+    }
+
     /** 重启召回 / 看门狗重建 / 跨维度重建：用已知的名字与归属，直接生成（没有回执）。 */
     void spawnExisting(String botName, UUID ownerUuid, String ownerName, Location target, String why) {
         String key = Names.key(botName);
-        if (spawning.contains(key) || byKey.containsKey(key) || Bukkit.getPlayerExact(botName) != null) {
-            Log.debug("重建 " + botName + " 跳过：已存在或正在处理");
+        UUID owner = ownerUuid == null ? CONSOLE_OWNER : ownerUuid;
+        synchronized (byKey) {
+            if (byKey.containsKey(key) || spawning.putIfAbsent(key, owner) != null) {
+                Log.debug("重建 " + botName + " 跳过：已存在或正在处理");
+                return;
+            }
+        }
+        spawnReserved(botName, owner, ownerName, target, why);
+    }
+
+    private void spawnReserved(String botName, UUID ownerUuid, String ownerName, Location target, String why) {
+        String key = Names.key(botName);
+        if (Bukkit.getPlayerExact(botName) != null) {
+            spawning.remove(key);
+            Log.debug("重建 " + botName + " 跳过：已有同名玩家在线");
             return;
         }
-        spawning.add(key);
         String donor = Config.current().skinEnabled ? ownerName : null;
         if (donor == null) {
             spawnOnRegionThread(null, botName, key, target, null, null, ownerUuid, ownerName, why);
@@ -170,14 +192,23 @@ final class FakePlayerManager {
     /** 跳到目标区块所属的区域线程（Canvas 硬约束 1）。 */
     private void spawnOnRegionThread(CommandSender sender, String botName, String key, Location target,
                                      String donor, Property skin, UUID ownerUuid, String ownerName, String why) {
-        Bukkit.getRegionScheduler().runDelayed(plugin, target,
-                task -> doSpawn(sender, botName, key, target, donor, skin, ownerUuid, ownerName, why), 1L);
+        try {
+            Bukkit.getRegionScheduler().runDelayed(plugin, target,
+                    task -> doSpawn(sender, botName, key, target, donor, skin, ownerUuid, ownerName, why), 1L);
+        } catch (RuntimeException ex) {
+            spawning.remove(key);
+            Log.stack("无法调度假人生成：" + botName, ex);
+            if (sender != null) {
+                reply(sender, Config.current().messagePrefix + "§c生成任务调度失败，请稍后重试");
+            }
+        }
     }
 
     private void doSpawn(CommandSender sender, String botName, String key, Location target,
                          String donor, Property skin, UUID ownerUuid, String ownerName, String why) {
         Config cfg = Config.current();
         FakePlayer fake = null;
+        boolean registered = false;
         ProblemReporter.ScopedCollector reporter = null;
         ValueInput savedData = null;
         try {
@@ -213,8 +244,12 @@ final class FakePlayerManager {
                     Log.debug("假人 " + botName + " 读到了存档数据（背包/经验/末影箱会延续）");
                 }
             } catch (Throwable t) {
-                savedData = null;
-                Log.stack("读取假人存档数据失败（这次会用空背包生成）：" + botName, t);
+                // 未入列就退出，不让空背包在下一次玩家存档时覆盖原有物品。
+                Log.stack("读取假人存档数据失败，已取消本次生成：" + botName, t);
+                if (sender != null) {
+                    reply(sender, cfg.messagePrefix + "§c读取假人存档失败，已取消生成，请检查服务端日志");
+                }
+                return;
             }
 
             // ⚠️ 入列**之前**必须先把坐标写好（见 FakePlayer#positionBeforePlacement）：
@@ -268,9 +303,8 @@ final class FakePlayerManager {
                 scheduleLateSkin(fake, uuid, botName, donor);
             }
 
-            byKey.put(key, fake);
-            ownerByKey.put(key, ownerUuid == null ? CONSOLE_OWNER : ownerUuid);
-            ownerNameByKey.put(key, ownerName == null ? "console" : ownerName);
+            register(key, fake, ownerUuid, ownerName);
+            registered = true;
             markChunkLoadNotice(fake);
 
             Audit.log(why == null ? "spawn" : why, ownerName, botName, target);
@@ -293,6 +327,8 @@ final class FakePlayerManager {
                     fake.removeNow("spawn failed");
                 } catch (Throwable ignored) {
                     // 已经回滚过就算了
+                } finally {
+                    forget(key, fake, !"spawn".equals(why));
                 }
             }
             if (sender != null) {
@@ -306,6 +342,19 @@ final class FakePlayerManager {
                     // 只是问题上报器，关不掉无所谓
                 }
             }
+            if (!registered) {
+                spawning.remove(key);
+            }
+        }
+    }
+
+    /** 先把待生成的名额移交给在线实例，再允许其他区域处理新请求。 */
+    private void register(String key, FakePlayer fake, UUID ownerUuid, String ownerName) {
+        synchronized (byKey) {
+            byKey.put(key, fake);
+            ownerByKey.put(key, ownerUuid == null ? CONSOLE_OWNER : ownerUuid);
+            ownerNameByKey.put(key, ownerName == null ? "console" : ownerName);
+            rememberPosition(key, fake);
             spawning.remove(key);
         }
     }
@@ -396,6 +445,10 @@ final class FakePlayerManager {
     }
 
     private void scheduleRemove(FakePlayer fake, String reason) {
+        scheduleRemove(fake, reason, false);
+    }
+
+    private void scheduleRemove(FakePlayer fake, String reason, boolean rebuilding) {
         String key = Names.key(fake.fullName());
         // 0.8.0：假人要被拿掉了 → 先把正在看它背包的人请出去（在他们各自的区域线程上关界面），
         //        否则那边的菜单会指向一个已经没了的实体，而且 paused 标记也回收不掉。
@@ -407,11 +460,11 @@ final class FakePlayerManager {
                 try {
                     fake.removeNow(reason);
                 } finally {
-                    forget(key);
+                    forget(key, fake, rebuilding);
                 }
-            }, () -> forget(key), 1L);
+            }, () -> forget(key, fake, rebuilding), 1L);
             if (!accepted) {
-                forget(key);
+                forget(key, fake, rebuilding);
                 Log.warn("假人 " + fake.fullName() + " 的移除任务未被接受（实体可能已回收），已清理记录");
             }
         } catch (Throwable t) {
@@ -419,30 +472,28 @@ final class FakePlayerManager {
             try {
                 fake.removeNow(reason);
             } finally {
-                forget(key);
+                forget(key, fake, rebuilding);
             }
         }
     }
 
-    /**
-     * 只清内存记录、不写盘 —— 关服路径专用。
-     *
-     * <p>关服时磁盘上的召回记录已经在 {@code onDisable} 开头写好了；如果移除实体后再
-     * {@code persistNow()}，假人就从 bots.yml 里消失，重启召回（persistEnabled=true）也就失效了。
-     */
-    private void forgetQuiet(String key) {
-        byKey.remove(key);
-        ownerByKey.remove(key);
-        ownerNameByKey.remove(key);
-        removing.remove(key);
-    }
-
-    private void forget(String key) {
-        byKey.remove(key);
-        ownerByKey.remove(key);
-        ownerNameByKey.remove(key);
-        removing.remove(key);
-        persistNow();
+    /** 关服及换维度、换实例的临时移除都保留召回记录。迟到的旧回调不能删掉新实例。 */
+    private void forget(String key, FakePlayer expected, boolean keepRecord) {
+        synchronized (byKey) {
+            if (byKey.get(key) != expected) {
+                return;
+            }
+            byKey.remove(key);
+            ownerByKey.remove(key);
+            ownerNameByKey.remove(key);
+            removing.remove(key);
+            if (!keepRecord) {
+                botStore.forget(key);
+            }
+        }
+        if (!keepRecord) {
+            persistNow();
+        }
     }
 
     void killAll(String reason) {
@@ -469,7 +520,7 @@ final class FakePlayerManager {
                 } catch (Throwable t) {
                     Log.stack("关服移除假人失败：" + fake.fullName(), t);
                 } finally {
-                    forgetQuiet(key);   // 保留召回记录，重启后假人还能回来
+                    forget(key, fake, true);   // 保留召回记录，重启后假人还能回来
                 }
             } else {
                 scheduleRemove(fake, reason);
@@ -529,9 +580,17 @@ final class FakePlayerManager {
 
         Log.info("假人 " + botName + " 跨维度：" + fake.level().dimension().identifier()
                 + " → " + target.getWorld().getName());
-        if (removing.add(key)) {
-            scheduleRemove(fake, "跨维度前往 " + target.getWorld().getName());
+        synchronized (byKey) {
+            if (byKey.get(key) != fake || !removing.add(key)) {
+                return;
+            }
+            // 目标世界的生成任务可能跨越存盘或停服。先记录落点，阻止旧实例的采样覆盖它。
+            botStore.remember(new BotStore.Entry(botName, ownerName,
+                    ownerUuid == null ? "" : ownerUuid.toString(), target.getWorld().getKey().toString(),
+                    target.getX(), target.getY(), target.getZ(), target.getYaw(), target.getPitch()));
         }
+        persistNow();
+        scheduleRemove(fake, "跨维度前往 " + target.getWorld().getName(), true);
         Bukkit.getGlobalRegionScheduler().runDelayed(plugin, task ->
                 spawnExisting(botName, ownerUuid, ownerName, target, "dimension"), 20L);
     }
@@ -572,7 +631,9 @@ final class FakePlayerManager {
             Player online = Bukkit.getPlayerExact(name);
             if (online == null) {
                 Log.debug("看门狗：假人 " + name + " 已不在玩家列表，清理记录");
-                forget(key);
+                if (!removing.contains(key)) {
+                    forget(key, fake, false);
+                }
                 continue;
             }
             ServerPlayer nms;
@@ -585,11 +646,11 @@ final class FakePlayerManager {
                 continue;
             }
             Log.warn("看门狗：假人 " + name + " 的实例被换成了 " + nms.getClass().getSimpleName() + "，正在换回我们的假人");
-            refake(key, nms);
+            refake(key, fake, nms);
         }
     }
 
-    private void refake(String key, ServerPlayer plain) {
+    private void refake(String key, FakePlayer previous, ServerPlayer plain) {
         String name = plain.getGameProfile().name();
         UUID ownerUuid = ownerByKey.get(key);
         String ownerName = ownerNameByKey.get(key);
@@ -606,12 +667,12 @@ final class FakePlayerManager {
                 } catch (Throwable t) {
                     Log.stack("看门狗移除被替换的假人失败：" + name, t);
                 } finally {
-                    forget(key);
+                    forget(key, previous, true);
                 }
-            }, () -> forget(key), 1L);
+            }, () -> forget(key, previous, true), 1L);
         } catch (Throwable t) {
             Log.stack("看门狗调度移除失败：" + name, t);
-            forget(key);
+            forget(key, previous, true);
         }
         Bukkit.getRegionScheduler().runDelayed(plugin, loc, task ->
                 spawnExisting(name, ownerUuid, ownerName, loc, "refake"), 20L);
@@ -619,26 +680,31 @@ final class FakePlayerManager {
 
     // ================================================================ 持久化（P1）
 
-    /** 把当前假人列表写进 bots.yml（由定时任务与增删时调用）。 */
-    void persistNow() {
-        if (!Config.current().persistEnabled) {
-            return;
-        }
-        Map<String, BotStore.Entry> out = new LinkedHashMap<>();
+    /** 在假人自己的区域线程采样。全局定时器与磁盘线程只接触不可变数据。 */
+    private void rememberPosition(String key, FakePlayer fake) {
+        UUID owner = ownerByKey.get(key);
+        botStore.remember(new BotStore.Entry(fake.fullName(), ownerNameByKey.getOrDefault(key, "console"),
+                owner == null ? "" : owner.toString(), fake.level().dimension().identifier().toString(),
+                fake.getX(), fake.getY(), fake.getZ(), fake.getYRot(), fake.getXRot()));
+    }
+
+    void trackPosition(FakePlayer fake) {
+        String key = Names.key(fake.fullName());
         synchronized (byKey) {
-            for (Map.Entry<String, FakePlayer> e : byKey.entrySet()) {
-                String key = e.getKey();
-                FakePlayer fake = e.getValue();
-                UUID ownerUuid = ownerByKey.get(key);
-                out.put(key, new BotStore.Entry(
-                        fake.fullName(),
-                        ownerNameByKey.getOrDefault(key, "?"),
-                        ownerUuid == null ? "" : ownerUuid.toString(),
-                        fake.level().dimension().identifier().toString(),
-                        fake.getX(), fake.getY(), fake.getZ(), fake.getYRot(), fake.getXRot()));
+            if (byKey.get(key) == fake && !removing.contains(key)) {
+                rememberPosition(key, fake);
             }
         }
-        BotStore.save(plugin, out);
+    }
+
+    void persistNow() {
+        if (Config.current().persistEnabled) {
+            botStore.saveAsync();
+        }
+    }
+
+    void finishPersistence() {
+        botStore.close(Config.current().persistEnabled);
     }
 
     /** 启动后延迟召回（世界都已加载；放在下一 tick 起跳，避免与其它插件抢启动阶段）。 */
@@ -648,21 +714,40 @@ final class FakePlayerManager {
             Log.info("重启召回已关闭（persist.enabled=false）");
             return;
         }
-        List<BotStore.Entry> entries = BotStore.load(plugin);
+        List<BotStore.Entry> entries = new ArrayList<>();
+        synchronized (byKey) {
+            for (BotStore.Entry entry : botStore.entries()) {
+                UUID owner = parseUuid(entry.creatorUuid());
+                String key = Names.key(entry.name());
+                if (!byKey.containsKey(key) && spawning.putIfAbsent(key, owner == null ? CONSOLE_OWNER : owner) == null) {
+                    entries.add(entry);
+                }
+            }
+        }
         if (entries.isEmpty()) {
             return;
         }
         Log.info("重启召回：读取到 " + entries.size() + " 个假人，将在 " + cfg.persistDelaySeconds + " 秒后召回");
         Bukkit.getGlobalRegionScheduler().runDelayed(plugin, task -> {
             for (BotStore.Entry entry : entries) {
-                World world = worldByKey(entry.dimension());
-                if (world == null) {
-                    Log.warn("重启召回跳过 " + entry.name() + "：找不到世界 " + entry.dimension());
+                String key = Names.key(entry.name());
+                if (!Config.current().persistEnabled) {
+                    spawning.remove(key);
                     continue;
                 }
-                UUID owner = parseUuid(entry.creatorUuid());
-                spawnExisting(entry.name(), owner != null ? owner : CONSOLE_OWNER, entry.creator(),
-                        new Location(world, entry.x(), entry.y(), entry.z(), entry.yaw(), entry.pitch()), "recall");
+                try {
+                    World world = worldByKey(entry.dimension());
+                    if (world == null) {
+                        spawning.remove(key);
+                        Log.warn("重启召回暂时跳过 " + entry.name() + "：找不到世界 " + entry.dimension() + "，保留召回记录");
+                        continue;
+                    }
+                    spawnReserved(entry.name(), spawning.get(key), entry.creator(),
+                            new Location(world, entry.x(), entry.y(), entry.z(), entry.yaw(), entry.pitch()), "recall");
+                } catch (RuntimeException ex) {
+                    spawning.remove(key);
+                    Log.stack("召回失败，保留召回记录：" + entry.name(), ex);
+                }
             }
         }, Math.max(1L, cfg.persistDelaySeconds * 20L));
     }
@@ -1171,7 +1256,9 @@ final class FakePlayerManager {
     }
 
     private boolean isNameTaken(String name) {
-        return Bukkit.getPlayerExact(name) != null || byKey.containsKey(Names.key(name));
+        String key = Names.key(name);
+        return Bukkit.getPlayerExact(name) != null || byKey.containsKey(key)
+                || (Config.current().persistEnabled && botStore.contains(key));
     }
 
     List<FakePlayer> snapshot() {

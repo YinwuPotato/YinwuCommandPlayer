@@ -43,9 +43,9 @@ final class FakePlayerEnderChestMenu extends AbstractContainerMenu {
             int x = 8 + (i % 9) * 18;
             int y = 18 + (i / 9) * 18;
             if (i < chestSlots) {
-                this.addSlot(new Slot(enderChest, i, x, y));
+                this.addSlot(new Slot(enderChest, i, x, y, Slot.Section.CONTAINER));
             } else {
-                this.addSlot(new Slot(enderChest, Math.max(0, chestSlots - 1), x, y));
+                this.addSlot(new Slot(enderChest, Math.max(0, chestSlots - 1), x, y, Slot.Section.CONTAINER));
             }
         }
         this.addStandardInventorySlots(viewerInventory, 8, VIEWER_INV_Y);
